@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,16 @@ class AuthService extends ChangeNotifier {
   bool _signingIn = false;
   String? _lastError;
 
+  /// Tri-state probe result for the current server.
+  ///
+  /// Deliberately defaults to "not known to be open", which makes
+  /// [showAccountButton] true. Gating the button on a positive answer instead
+  /// would hide sign-in entirely on a fresh install, because the only other
+  /// signal -- a Google account already being known -- is absent precisely when
+  /// somebody most needs to sign in.
+  bool _serverOpenKnown = false;
+  bool _serverOpen = false;
+
   /// In-flight re-mint, shared by every caller that hits a 401 at once.
   /// Without this, five parallel requests each mint a session and the last one
   /// wins, orphaning the rest.
@@ -63,6 +74,14 @@ class AuthService extends ChangeNotifier {
   /// its session is still valid. Distinguishes "signed out" from "needs refresh".
   bool get hasGoogleAccount => _googleAccount != null;
   bool get isSigningIn => _signingIn;
+
+  /// Whether the sign-in affordance should be offered.
+  ///
+  /// True unless we have positively confirmed that the current server answers
+  /// protected routes without a token, so that a self-hoster running with
+  /// AUTH_MODE=off is not nagged while everyone else can always find the button.
+  bool get showAccountButton =>
+      isAuthenticated || hasGoogleAccount || !_serverOpenKnown || !_serverOpen;
   String? get lastError => _lastError;
 
   String? get userEmail => _currentSession?.email;
@@ -110,6 +129,9 @@ class AuthService extends ChangeNotifier {
       _googleAccount = null;
     }
     notifyListeners();
+    // api_service calls setServer() during its own init, so _currentServer is
+    // normally already set by now. This covers the case where it is not.
+    if (_currentServer != null) unawaited(probeServerAuth());
   }
 
   /// Points the service at a server. Idempotent; called whenever the app's
@@ -118,6 +140,24 @@ class AuthService extends ChangeNotifier {
     final normalised = baseUrl == null ? null : _normalize(baseUrl);
     if (normalised == _currentServer) return;
     _currentServer = normalised;
+    // A different server may have completely different auth settings, so the
+    // previous answer cannot be carried over.
+    _serverOpenKnown = false;
+    _serverOpen = false;
+    notifyListeners();
+    if (normalised != null) unawaited(probeServerAuth());
+  }
+
+  /// Asks the current server whether it wants a credential, by requesting a
+  /// protected route without one. A 401 means it does.
+  Future<void> probeServerAuth() async {
+    final server = _currentServer;
+    if (server == null) return;
+    final open = await _serverAcceptsAnonymous();
+    // Discard the result if the server changed while the probe was in flight.
+    if (server != _currentServer) return;
+    _serverOpenKnown = true;
+    _serverOpen = open;
     notifyListeners();
   }
 

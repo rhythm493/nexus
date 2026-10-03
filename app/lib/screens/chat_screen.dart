@@ -117,7 +117,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _buildAccountButton(BuildContext context, AuthService auth, Widget? _) {
     final signedIn = auth.isAuthenticated;
 
-    if (!signedIn && !auth.hasGoogleAccount) {
+    if (!auth.showAccountButton) {
       return const SizedBox.shrink();
     }
 
